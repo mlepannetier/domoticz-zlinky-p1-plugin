@@ -11,7 +11,7 @@ A Domoticz Python plugin that reads ZLinky standard-mode measurements from a Zig
 - Creates a separate Domoticz P1 device; it does not modify existing devices or migrate their history.
 - Uses the `apparent_power` payload field (SINSTS, instantaneous VA) for the P1 `CONS` field, giving a smooth graph. Set `POWER_FIELD = "active_power"` to use the 10-min averaged CCASN value instead.
 - Re-sends the last valid report every `UPDATE_INTERVAL_SECONDS` (30 s) so Domoticz graphs have no gaps or drops to 0 between MQTT reports; optional moving average via `SMOOTHING_SECONDS`.
-- Interpolates the HC/HP indexes linearly between reports (`INTERPOLATE_INDEXES`, ramp capped by `MAX_RAMP_SECONDS`). The ZLinky refreshes its indexes only occasionally, which otherwise makes the Domoticz usage graph (computed from counter deltas) spiky. Totals stay exact; the counters lag by one report period.
+- Low-pass filters the HC/HP indexes sent to Domoticz (`INDEX_SMOOTHING_SECONDS`, 600 s by default, 0 = off). The ZLinky publishes its indexes in irregular chunks, which otherwise makes the Domoticz usage graph (computed from counter deltas) spiky. Totals stay exact; the counters lag by roughly the time constant.
 - Ignores partial payloads that do not contain both energy counters.
 
 ## MQTT payload fields

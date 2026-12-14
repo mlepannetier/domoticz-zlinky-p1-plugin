@@ -26,6 +26,7 @@
 # Verify by observing which index increments during known HP/HC periods.
 
 import json
+import math
 import time
 import threading
 from collections import deque
@@ -64,11 +65,11 @@ POWER_FIELD = "apparent_power"
 # that every 5-min graph window gets a sample (no drops to 0 between reports).
 UPDATE_INTERVAL_SECONDS = 30
 
-# The ZLinky only refreshes its HC/HP indexes occasionally, which gives spiky
-# power on the Domoticz graph. When enabled, the indexes sent to Domoticz ramp
-# linearly between reports (at most MAX_RAMP_SECONDS).
-INTERPOLATE_INDEXES = True
-MAX_RAMP_SECONDS = 1800
+# The ZLinky publishes its HC/HP indexes in irregular chunks, which gives spiky
+# power on the Domoticz graph. The indexes sent to Domoticz follow the real ones
+# through a low-pass filter with this time constant (0 = disabled). The counters
+# lag the real ones by roughly this duration; totals stay exact.
+INDEX_SMOOTHING_SECONDS = 600
 
 # Moving average of CONS over this many seconds (0 = disabled).
 SMOOTHING_SECONDS = 0
@@ -94,8 +95,9 @@ class BasePlugin:
         self.last_values = None
         self.last_log_time = 0
         self.latest_payload = None
-        self.index_prev = None
-        self.index_last = None
+        self.index_real = None
+        self.index_virtual = None
+        self.index_virtual_time = 0
         self.last_update_time = 0
         self.power_samples = deque(maxlen=1000)
 
@@ -235,32 +237,27 @@ class BasePlugin:
                 self.as_nonnegative_number(payload.get(POWER_FIELD, 0))
             ))
 
-        hc = self.as_nonnegative_number(payload.get(HC_FIELD))
-        hp = self.as_nonnegative_number(payload.get(HP_FIELD))
-        last = self.index_last
-        if last is not None and (hc, hp) == (last[1], last[2]):
-            return
-        # A counter going backwards means a reset: do not interpolate across it.
-        if last is not None and (hc < last[1] or hp < last[2]):
-            self.index_prev = None
-        else:
-            self.index_prev = last
-        self.index_last = (arrival, hc, hp)
+        self.index_real = (
+            self.as_nonnegative_number(payload.get(HC_FIELD)),
+            self.as_nonnegative_number(payload.get(HP_FIELD)),
+        )
 
     def current_indexes(self, now):
-        # The ZLinky refreshes its energy indexes only occasionally, which makes
-        # Domoticz compute spiky power from the counter deltas. Ramp linearly from
-        # the previous report to the latest one instead (delay = one report period).
-        arrival, hc, hp = self.index_last
-        prev = self.index_prev
-        if prev is None or not INTERPOLATE_INDEXES:
-            return hc, hp
-        ramp = min(arrival - prev[0], MAX_RAMP_SECONDS)
-        if ramp <= 0:
-            return hc, hp
-        frac = min(1.0, max(0.0, (now - arrival) / ramp))
-        return (prev[1] + (hc - prev[1]) * frac,
-                prev[2] + (hp - prev[2]) * frac)
+        # The ZLinky publishes its energy indexes in irregular chunks, which makes
+        # Domoticz compute spiky power from the counter deltas. Send a low-pass
+        # filtered counter that catches up with the real index over time.
+        real = self.index_real
+        virtual = self.index_virtual
+        if virtual is None or INDEX_SMOOTHING_SECONDS <= 0:
+            self.index_virtual = real
+        else:
+            k = 1 - math.exp(-(now - self.index_virtual_time) / INDEX_SMOOTHING_SECONDS)
+            # A counter going backwards means a reset: follow it immediately.
+            self.index_virtual = tuple(
+                r if r < v else v + (r - v) * k for v, r in zip(virtual, real)
+            )
+        self.index_virtual_time = now
+        return self.index_virtual
 
     def current_power(self, now):
         if not self.power_samples:
