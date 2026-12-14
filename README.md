@@ -27,19 +27,17 @@ The HC/HP mapping must be verified against the tariff periods of the installatio
 
 ## Configuration
 
-Edit the configuration constants near the top of `zlinky_p1/plugin.py`:
+Configure the plugin in Domoticz under **Setup → Hardware** (no file edit needed):
 
-```python
-MQTT_HOST = "192.0.2.10"  # Replace with your MQTT broker address
-MQTT_PORT = 1883
-MQTT_USERNAME = "YOUR_MQTT_USERNAME"
-MQTT_PASSWORD = "PUT_YOUR_MQTT_PASSWORD_HERE"
-MQTT_TOPIC = "zigbee/YOUR_ZLINKY_DEVICE_ID"
-```
+| Field | Default | Meaning |
+| --- | --- | --- |
+| MQTT Broker / Port / Topic | `192.0.2.10` / `1883` / `zigbee/YOUR_ZLINKY_DEVICE_ID` | Zigbee2MQTT broker and device topic |
+| MQTT Username / Password | empty | Broker credentials (leave empty for anonymous) |
+| Power field | `apparent_power` | Payload field used for `CONS` (`active_power` for CCASN) |
+| Update interval (s) | `30` | How often the last report is re-sent to Domoticz |
+| Smoothing window (s) | `0` | Moving average of the power value (0 = off) |
 
-`192.0.2.10` is a documentation-only example address, not a usable broker address. Replace it and the username, password, and topic with your own values. Do not commit credentials, local IP addresses, device IEEE addresses, or other installation-specific identifiers to a public repository.
-
-The plugin definition also contains MQTT broker and topic defaults for the Domoticz hardware list. These defaults are examples; the runtime configuration is defined by the constants above.
+The constants near the top of `plugin.py` are only fallback defaults used when a field is left empty. Do not commit credentials, local IP addresses, device IEEE addresses, or other installation-specific identifiers to a public repository.
 
 ## Requirements
 
@@ -51,7 +49,7 @@ The plugin definition also contains MQTT broker and topic defaults for the Domot
 
 1. Back up your Domoticz configuration.
 2. Copy the `zlinky_p1` directory into the Domoticz plugins directory.
-3. Edit the MQTT constants in `zlinky_p1/plugin.py` for your installation.
+3. (Optional) adjust fallback defaults in `zlinky_p1/plugin.py`.
 4. Ensure `paho-mqtt` is available to Domoticz's Python runtime.
 5. Restart Domoticz.
 6. In **Setup → Hardware**, add the **ZLinky P1 Smart Meter** Python plugin.

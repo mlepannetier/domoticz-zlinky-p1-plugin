@@ -7,6 +7,11 @@
         <param field="Mode1" label="MQTT Broker" width="200px" default="192.0.2.10"/>
         <param field="Mode2" label="MQTT Port" width="75px" default="1883"/>
         <param field="Mode3" label="MQTT Topic" width="300px" default="zigbee/YOUR_ZLINKY_DEVICE_ID"/>
+        <param field="Username" label="MQTT Username" width="200px"/>
+        <param field="Password" label="MQTT Password" width="200px" password="true"/>
+        <param field="Mode4" label="Power field (apparent_power or active_power)" width="200px" default="apparent_power"/>
+        <param field="Mode5" label="Update interval (s)" width="75px" default="30"/>
+        <param field="Mode6" label="Smoothing window (s, 0 = off)" width="75px" default="0"/>
     </params>
 </plugin>
 """
@@ -14,7 +19,8 @@
 # ZLinky P1 Smart Meter plugin for Domoticz
 # Reads a Zigbee2MQTT JSON topic and updates one Domoticz P1 Smart Meter.
 #
-# MQTT password: fill MQTT_PASSWORD below.
+# MQTT settings, power field, update interval and smoothing are configured in
+# the Domoticz hardware page; the constants below are only fallback defaults.
 # Default tariff mapping follows the ZLinky standard-mode documentation:
 # EASF01 -> HC (Usage1), EASF02 -> HP (Usage2).
 # Verify by observing which index increments during known HP/HC periods.
@@ -85,8 +91,33 @@ class BasePlugin:
         self.last_update_time = 0
         self.power_samples = deque(maxlen=1000)
 
+    def load_parameters(self):
+        global MQTT_HOST, MQTT_PORT, MQTT_TOPIC, MQTT_USERNAME, MQTT_PASSWORD
+        global POWER_FIELD, UPDATE_INTERVAL_SECONDS, SMOOTHING_SECONDS
+
+        def text(key, default):
+            value = str(Parameters.get(key, "")).strip()
+            return value if value else default
+
+        def number(key, default):
+            try:
+                value = float(str(Parameters.get(key, "")).strip())
+                return value if value >= 0 else default
+            except ValueError:
+                return default
+
+        MQTT_HOST = text("Mode1", MQTT_HOST)
+        MQTT_PORT = int(number("Mode2", MQTT_PORT))
+        MQTT_TOPIC = text("Mode3", MQTT_TOPIC)
+        MQTT_USERNAME = text("Username", MQTT_USERNAME)
+        MQTT_PASSWORD = str(Parameters.get("Password", "")) or MQTT_PASSWORD
+        POWER_FIELD = text("Mode4", POWER_FIELD)
+        UPDATE_INTERVAL_SECONDS = number("Mode5", UPDATE_INTERVAL_SECONDS)
+        SMOOTHING_SECONDS = number("Mode6", SMOOTHING_SECONDS)
+
     def onStart(self):
         Domoticz.Log("ZLinky P1: starting")
+        self.load_parameters()
         if mqtt is None:
             Domoticz.Error(
                 "ZLinky P1: Python module paho-mqtt is missing. "
