@@ -9,7 +9,8 @@ A Domoticz Python plugin that reads ZLinky standard-mode measurements from a Zig
 - Reads cumulative HC/HP energy counters from a ZLinky MQTT JSON payload.
 - Converts energy values from kWh to integer Wh, as expected by the Domoticz P1 device format.
 - Creates a separate Domoticz P1 device; it does not modify existing devices or migrate their history.
-- Uses the `active_power` payload field for the P1 `CONS` field. This value may represent CCASN/averaged active power, not instantaneous power.
+- Uses the `apparent_power` payload field (SINSTS, instantaneous VA) for the P1 `CONS` field, giving a smooth graph. Set `POWER_FIELD = "active_power"` to use the 10-min averaged CCASN value instead.
+- Re-sends the last valid report every `UPDATE_INTERVAL_SECONDS` (30 s) so Domoticz graphs have no gaps or drops to 0 between MQTT reports; optional moving average via `SMOOTHING_SECONDS`.
 - Ignores partial payloads that do not contain both energy counters.
 
 ## MQTT payload fields
@@ -20,7 +21,7 @@ The default mapping in `plugin.py` is:
 | --- | --- | --- |
 | `USAGE1` | `current_tier1_summ_delivered` | HC / EASF01, kWh converted to Wh |
 | `USAGE2` | `current_tier2_summ_delivered` | HP / EASF02, kWh converted to Wh |
-| `CONS` | `active_power` | Power in W, rounded to an integer |
+| `CONS` | `apparent_power` | Instantaneous power (SINSTS, VA), rounded to an integer and displayed by Domoticz as W |
 
 The HC/HP mapping must be verified against the tariff periods of the installation. If the indexes increase in the opposite periods, change the mapping only after validating the payload.
 

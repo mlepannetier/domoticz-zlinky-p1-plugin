@@ -22,6 +22,7 @@
 import json
 import time
 import threading
+from collections import deque
 from queue import Queue, Empty
 
 import Domoticz
@@ -48,10 +49,17 @@ DEVICE_UNIT = 1
 # USAGE1;USAGE2;RETURN1;RETURN2;CONS;PROD
 # Energy counters must be cumulative Wh integers.
 #
-# Use the ZLinky active_power / CCASN field when configured below.
-# CCASN is averaged active power in W, not instantaneous power. The P1 CONS
-# field will display this value as the active-power reading.
-USE_ACTIVE_POWER_AS_CONS = True
+# CONS source: ZLinky apparent_power (SINSTS, instantaneous VA), which gives a
+# smooth curve. "active_power" (CCASN) is a 10-min averaged W value that makes
+# the graph spiky. Set to None to report 0.
+POWER_FIELD = "apparent_power"
+
+# The last valid report is re-sent to Domoticz every UPDATE_INTERVAL_SECONDS so
+# that every 5-min graph window gets a sample (no drops to 0 between reports).
+UPDATE_INTERVAL_SECONDS = 30
+
+# Moving average of CONS over this many seconds (0 = disabled).
+SMOOTHING_SECONDS = 0
 
 # ZLinky standard mode / HP-HC mapping (must be validated on the installation).
 HC_FIELD = "current_tier1_summ_delivered"  # EASF01, kWh
@@ -73,6 +81,9 @@ class BasePlugin:
         self.connected = False
         self.last_values = None
         self.last_log_time = 0
+        self.latest_payload = None
+        self.last_update_time = 0
+        self.power_samples = deque(maxlen=1000)
 
     def onStart(self):
         Domoticz.Log("ZLinky P1: starting")
@@ -141,25 +152,32 @@ class BasePlugin:
         except Empty:
             pass
 
-        if latest is None:
-            return
+        now = time.time()
 
         try:
-            hc_kwh = self.as_nonnegative_number(latest.get(HC_FIELD))
-            hp_kwh = self.as_nonnegative_number(latest.get(HP_FIELD))
+            if latest is not None:
+                self.latest_payload = latest
+                if POWER_FIELD:
+                    self.power_samples.append((
+                        now,
+                        self.as_nonnegative_number(latest.get(POWER_FIELD, 0))
+                    ))
+
+            # Re-send the last valid report periodically to keep the graph smooth.
+            if self.latest_payload is None:
+                return
+            if now - self.last_update_time < UPDATE_INTERVAL_SECONDS:
+                return
+
+            payload = self.latest_payload
+            hc_kwh = self.as_nonnegative_number(payload.get(HC_FIELD))
+            hp_kwh = self.as_nonnegative_number(payload.get(HP_FIELD))
 
             # kWh -> Wh integer, as required by Domoticz P1.
             usage1_hc = int(round(hc_kwh * 1000))
             usage2_hp = int(round(hp_kwh * 1000))
 
-            if USE_ACTIVE_POWER_AS_CONS:
-                # ZLinky active_power / CCASN is an averaged active-power value.
-                # It is averaged active power in W, not instantaneous power.
-                cons_w = int(round(self.as_nonnegative_number(
-                    latest.get("active_power", 0)
-                )))
-            else:
-                cons_w = 0
+            cons_w = int(round(self.current_power(now)))
 
             # No production index is reported for this consumption-only setup.
             svalue = "{};{};0;0;{};0".format(
@@ -168,17 +186,27 @@ class BasePlugin:
 
             if DEVICE_UNIT in Devices:
                 Devices[DEVICE_UNIT].Update(nValue=0, sValue=svalue)
-                now = time.time()
+                self.last_update_time = now
                 if now - self.last_log_time >= 60:
                     Domoticz.Log(
-                        "ZLinky P1: updated HC={} Wh, HP={} Wh, CONS={} W "
-                        "(source=active_power/CCASN, averaged W)".format(
-                            usage1_hc, usage2_hp, cons_w
+                        "ZLinky P1: updated HC={} Wh, HP={} Wh, CONS={} "
+                        "(source={})".format(
+                            usage1_hc, usage2_hp, cons_w, POWER_FIELD
                         )
                     )
                     self.last_log_time = now
         except (TypeError, ValueError, OverflowError) as exc:
             Domoticz.Error("ZLinky P1: invalid MQTT values: " + str(exc))
+
+    def current_power(self, now):
+        if not self.power_samples:
+            return 0
+        if SMOOTHING_SECONDS <= 0:
+            return self.power_samples[-1][1]
+        while len(self.power_samples) > 1 and \
+                now - self.power_samples[0][0] > SMOOTHING_SECONDS:
+            self.power_samples.popleft()
+        return sum(w for _, w in self.power_samples) / len(self.power_samples)
 
     @staticmethod
     def as_nonnegative_number(value):
