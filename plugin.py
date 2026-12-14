@@ -64,6 +64,12 @@ POWER_FIELD = "apparent_power"
 # that every 5-min graph window gets a sample (no drops to 0 between reports).
 UPDATE_INTERVAL_SECONDS = 30
 
+# The ZLinky only refreshes its HC/HP indexes occasionally, which gives spiky
+# power on the Domoticz graph. When enabled, the indexes sent to Domoticz ramp
+# linearly between reports (at most MAX_RAMP_SECONDS).
+INTERPOLATE_INDEXES = True
+MAX_RAMP_SECONDS = 1800
+
 # Moving average of CONS over this many seconds (0 = disabled).
 SMOOTHING_SECONDS = 0
 
@@ -88,6 +94,8 @@ class BasePlugin:
         self.last_values = None
         self.last_log_time = 0
         self.latest_payload = None
+        self.index_prev = None
+        self.index_last = None
         self.last_update_time = 0
         self.power_samples = deque(maxlen=1000)
 
@@ -176,23 +184,15 @@ class BasePlugin:
 
     def onHeartbeat(self):
         # Domoticz device updates are performed here, in the plugin thread.
-        latest = None
-        try:
-            while True:
-                latest = self.message_queue.get_nowait()
-        except Empty:
-            pass
-
         now = time.time()
 
         try:
-            if latest is not None:
-                self.latest_payload = latest
-                if POWER_FIELD:
-                    self.power_samples.append((
-                        now,
-                        self.as_nonnegative_number(latest.get(POWER_FIELD, 0))
-                    ))
+            try:
+                while True:
+                    arrival, payload = self.message_queue.get_nowait()
+                    self.record_payload(arrival, payload)
+            except Empty:
+                pass
 
             # Re-send the last valid report periodically to keep the graph smooth.
             if self.latest_payload is None:
@@ -200,9 +200,7 @@ class BasePlugin:
             if now - self.last_update_time < UPDATE_INTERVAL_SECONDS:
                 return
 
-            payload = self.latest_payload
-            hc_kwh = self.as_nonnegative_number(payload.get(HC_FIELD))
-            hp_kwh = self.as_nonnegative_number(payload.get(HP_FIELD))
+            hc_kwh, hp_kwh = self.current_indexes(now)
 
             # kWh -> Wh integer, as required by Domoticz P1.
             usage1_hc = int(round(hc_kwh * 1000))
@@ -228,6 +226,41 @@ class BasePlugin:
                     self.last_log_time = now
         except (TypeError, ValueError, OverflowError) as exc:
             Domoticz.Error("ZLinky P1: invalid MQTT values: " + str(exc))
+
+    def record_payload(self, arrival, payload):
+        self.latest_payload = payload
+        if POWER_FIELD:
+            self.power_samples.append((
+                arrival,
+                self.as_nonnegative_number(payload.get(POWER_FIELD, 0))
+            ))
+
+        hc = self.as_nonnegative_number(payload.get(HC_FIELD))
+        hp = self.as_nonnegative_number(payload.get(HP_FIELD))
+        last = self.index_last
+        if last is not None and (hc, hp) == (last[1], last[2]):
+            return
+        # A counter going backwards means a reset: do not interpolate across it.
+        if last is not None and (hc < last[1] or hp < last[2]):
+            self.index_prev = None
+        else:
+            self.index_prev = last
+        self.index_last = (arrival, hc, hp)
+
+    def current_indexes(self, now):
+        # The ZLinky refreshes its energy indexes only occasionally, which makes
+        # Domoticz compute spiky power from the counter deltas. Ramp linearly from
+        # the previous report to the latest one instead (delay = one report period).
+        arrival, hc, hp = self.index_last
+        prev = self.index_prev
+        if prev is None or not INTERPOLATE_INDEXES:
+            return hc, hp
+        ramp = min(arrival - prev[0], MAX_RAMP_SECONDS)
+        if ramp <= 0:
+            return hc, hp
+        frac = min(1.0, max(0.0, (now - arrival) / ramp))
+        return (prev[1] + (hc - prev[1]) * frac,
+                prev[2] + (hp - prev[2]) * frac)
 
     def current_power(self, now):
         if not self.power_samples:
@@ -277,7 +310,7 @@ class BasePlugin:
 
             # Preserve the latest complete report. Paho callback runs off-thread;
             # only queue data here and update Domoticz in onHeartbeat().
-            self.message_queue.put(payload)
+            self.message_queue.put((time.time(), payload))
         except (UnicodeDecodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
             Domoticz.Error("ZLinky P1: unable to parse MQTT message: " + str(exc))
 
